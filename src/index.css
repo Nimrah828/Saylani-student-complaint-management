@@ -1,0 +1,105 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+@theme {
+  --color-smit-50: #eef7fc;
+  --color-smit-100: #d8ecf8;
+  --color-smit-200: #b2daf1;
+  --color-smit-300: #7ec0e6;
+  --color-smit-400: #429fd7;
+  --color-smit-500: #0f82c4;
+  --color-smit-600: #0068a5;
+  --color-smit-700: #005587;
+  --color-smit-800: #00446e;
+  --color-smit-900: #053859;
+  --color-smit-950: #032339;
+
+  --color-smit-green-50: #f3f9ea;
+  --color-smit-green-100: #e3f1ce;
+  --color-smit-green-200: #c8e3a1;
+  --color-smit-green-300: #a4ce6a;
+  --color-smit-green-400: #87be43;
+  --color-smit-green-500: #78b833;
+  --color-smit-green-600: #5a911e;
+  --color-smit-green-700: #467218;
+  --color-smit-green-800: #395b17;
+  --color-smit-green-900: #304c17;
+  --color-smit-green-950: #172909;
+}
+
+@layer base {
+  :root {
+    --font-display: 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
+    --font-body: 'DM Sans', system-ui, -apple-system, sans-serif;
+    --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, monospace;
+
+    --brand-primary: #0068a5;
+    --brand-primary-hover: #005587;
+    --brand-primary-soft: #eef7fc;
+    --brand-accent-green: #78b833;
+    --brand-accent-green-text: #467218;
+  }
+
+  html {
+    font-family: var(--font-body);
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+  }
+
+  h1, h2, h3, h4, .font-display {
+    font-family: var(--font-display);
+  }
+
+  .font-mono {
+    font-family: var(--font-mono);
+  }
+
+  body {
+    @apply bg-slate-50 text-slate-900 dark:bg-slate-950 dark:text-slate-100;
+  }
+
+  .dark h1,
+  .dark h2,
+  .dark h3 {
+    letter-spacing: 0.005em;
+  }
+
+  button, a, select, input, textarea {
+    outline-color: #0068a5;
+  }
+
+  button:focus-visible,
+  a:focus-visible,
+  input:focus-visible,
+  select:focus-visible,
+  textarea:focus-visible {
+    @apply outline-2 outline-offset-2 outline-smit-600 dark:outline-smit-400;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    *, *::before, *::after {
+      animation-duration: 0.01ms !important;
+      animation-iteration-count: 1 !important;
+      transition-duration: 0.01ms !important;
+      scroll-behavior: auto !important;
+    }
+  }
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+.text-balance {
+  text-wrap: balance;
+}
+
+@media print {
+  aside, header, .no-print {
+    display: none !important;
+  }
+  main {
+    padding: 0 !important;
+    margin: 0 !important;
+  }
+}

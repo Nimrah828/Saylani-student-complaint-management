@@ -1,0 +1,25 @@
+{
+  "expo": {
+    "name": "Saylani SCMS",
+    "slug": "saylani-scms-mobile",
+    "version": "1.0.0",
+    "orientation": "portrait",
+    "userInterfaceStyle": "automatic",
+    "android": {
+      "package": "org.saylani.scms",
+      "permissions": ["RECEIVE_BOOT_COMPLETED", "POST_NOTIFICATIONS"]
+    },
+    "ios": {
+      "bundleIdentifier": "org.saylani.scms",
+      "supportsTablet": true
+    },
+    "plugins": [
+      [
+        "expo-notifications",
+        {
+          "color": "#0068A5"
+        }
+      ]
+    ]
+  }
+}

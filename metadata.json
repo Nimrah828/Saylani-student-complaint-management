@@ -1,0 +1,6 @@
+{
+  "name": "Saylani Complaint Management System (SCMS)",
+  "description": "Enterprise complaint intake, tracking, investigation, and analytics portal for Saylani Mass IT Training Program.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
