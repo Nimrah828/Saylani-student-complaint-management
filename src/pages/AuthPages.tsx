@@ -83,6 +83,13 @@ export function LoginPage() {
   const [error, setError] = useState('');
   const [infoMsg, setInfoMsg] = useState('');
 
+  // Forgot / Reset password 2-step state
+  const [forgotStep, setForgotStep] = useState<'request' | 'verify'>('request');
+  const [resetNote, setResetNote] = useState('');
+  const [resetCode, setResetCode] = useState('');
+  const [newPassword, setNewPassword] = useState('');
+  const [confirmNewPassword, setConfirmNewPassword] = useState('');
+
   const needsClaim = Boolean(config?.needsAdminClaim);
 
   const redirectByRole = (user: AuthUser) => {
@@ -136,10 +143,53 @@ export function LoginPage() {
     setInfoMsg('');
     setLoading(true);
     try {
-      const { data } = await api.post<{ message: string }>('/auth/forgot-password', { email });
+      const { data } = await api.post<{ message: string }>('/auth/forgot-password', {
+        email: email.trim(),
+        note: resetNote.trim(),
+      });
       setInfoMsg(data.message);
+      setForgotStep('verify');
     } catch (err) {
       setError(extractApiError(err, 'Could not submit reset request.'));
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleResetPassword = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setError('');
+    setInfoMsg('');
+    if (!/^\d{6}$/.test(resetCode.trim())) {
+      setError('Enter the 6-digit numeric reset code issued by an administrator.');
+      return;
+    }
+    if (newPassword.length < 8) {
+      setError('New password must be at least 8 characters long.');
+      return;
+    }
+    if (newPassword !== confirmNewPassword) {
+      setError('New password and confirmation do not match.');
+      return;
+    }
+    setLoading(true);
+    try {
+      const { data } = await api.post<{ message: string }>('/auth/reset-password', {
+        email: email.trim(),
+        code: resetCode.trim(),
+        newPassword,
+      });
+      showToast(data.message || 'Password updated. You can now sign in.');
+      setInfoMsg(data.message || 'Password updated. Please sign in with your new password.');
+      setResetCode('');
+      setResetNote('');
+      setNewPassword('');
+      setConfirmNewPassword('');
+      setPassword('');
+      setForgotStep('request');
+      setMode('login');
+    } catch (err) {
+      setError(extractApiError(err, 'Could not reset password.'));
     } finally {
       setLoading(false);
     }
@@ -228,6 +278,7 @@ export function LoginPage() {
                 onClick={() => {
                   setError('');
                   setInfoMsg('');
+                  setForgotStep('request');
                   setMode('forgot');
                 }}
                 className="text-xs font-medium text-smit-600 dark:text-smit-400 hover:underline"
@@ -347,36 +398,168 @@ export function LoginPage() {
       )}
 
       {mode === 'forgot' && (
-        <form onSubmit={handleForgot} className="space-y-4">
-          <div className="space-y-1.5">
-            <label htmlFor="forgot-email" className="block text-xs font-medium text-slate-700 dark:text-slate-300">
-              Registered email address
-            </label>
-            <input
-              id="forgot-email"
-              type="email"
-              required
-              value={email}
-              onChange={(e) => setEmail(e.target.value)}
-              placeholder="name@domain.com"
-              className="w-full px-3.5 py-2.5 text-sm rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900"
-            />
+        <div className="space-y-4">
+          <div className="grid grid-cols-2 gap-1.5 p-1 rounded-lg bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-slate-800">
+            <button
+              type="button"
+              onClick={() => { setError(''); setForgotStep('request'); }}
+              className={`py-2 px-3 text-xs font-medium rounded-md transition-colors ${
+                forgotStep === 'request'
+                  ? 'bg-white dark:bg-slate-800 text-smit-700 dark:text-smit-300 shadow-xs'
+                  : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
+              }`}
+            >
+              1. Request Code
+            </button>
+            <button
+              type="button"
+              onClick={() => { setError(''); setForgotStep('verify'); }}
+              className={`py-2 px-3 text-xs font-medium rounded-md transition-colors ${
+                forgotStep === 'verify'
+                  ? 'bg-white dark:bg-slate-800 text-smit-700 dark:text-smit-300 shadow-xs'
+                  : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
+              }`}
+            >
+              2. Enter Code & Reset
+            </button>
           </div>
-          <button
-            type="submit"
-            disabled={loading}
-            className="w-full py-2.5 px-4 text-sm font-medium text-white bg-smit-600 hover:bg-smit-700 disabled:opacity-60 rounded-md"
-          >
-            {loading ? 'Submitting…' : 'Request Password Reset'}
-          </button>
+
+          {forgotStep === 'request' ? (
+            <form onSubmit={handleForgot} className="space-y-4">
+              <div className="space-y-1.5">
+                <label htmlFor="forgot-email" className="block text-xs font-medium text-slate-700 dark:text-slate-300">
+                  Registered email address
+                </label>
+                <input
+                  id="forgot-email"
+                  type="email"
+                  required
+                  value={email}
+                  onChange={(e) => setEmail(e.target.value)}
+                  placeholder="name@domain.com"
+                  className="w-full px-3.5 py-2.5 text-sm rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100"
+                />
+              </div>
+              <div className="space-y-1.5">
+                <label htmlFor="forgot-note" className="block text-xs font-medium text-slate-700 dark:text-slate-300">
+                  Optional verification note (Student ID / Campus)
+                </label>
+                <input
+                  id="forgot-note"
+                  type="text"
+                  maxLength={240}
+                  value={resetNote}
+                  onChange={(e) => setResetNote(e.target.value)}
+                  placeholder="e.g. SMIT-2026-B12-1042 · Bahadurabad"
+                  className="w-full px-3.5 py-2.5 text-sm rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100"
+                />
+              </div>
+              <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
+                For account security, reset codes are never displayed publicly. Your request is routed to campus administration to issue a one-time 6-digit code valid for 15 minutes.
+              </p>
+              <button
+                type="submit"
+                disabled={loading}
+                className="w-full py-2.5 px-4 text-sm font-medium text-white bg-smit-600 hover:bg-smit-700 disabled:opacity-60 rounded-md transition-colors"
+              >
+                {loading ? 'Submitting…' : 'Request Password Reset'}
+              </button>
+            </form>
+          ) : (
+            <form onSubmit={handleResetPassword} className="space-y-4">
+              <div className="space-y-1.5">
+                <label htmlFor="reset-email" className="block text-xs font-medium text-slate-700 dark:text-slate-300">
+                  Registered email address
+                </label>
+                <input
+                  id="reset-email"
+                  type="email"
+                  required
+                  value={email}
+                  onChange={(e) => setEmail(e.target.value)}
+                  placeholder="name@domain.com"
+                  className="w-full px-3.5 py-2.5 text-sm rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100"
+                />
+              </div>
+              <div className="space-y-1.5">
+                <label htmlFor="reset-code" className="block text-xs font-medium text-slate-700 dark:text-slate-300">
+                  6-digit reset code
+                </label>
+                <input
+                  id="reset-code"
+                  type="text"
+                  inputMode="numeric"
+                  pattern="\d{6}"
+                  maxLength={6}
+                  required
+                  value={resetCode}
+                  onChange={(e) => setResetCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                  placeholder="123456"
+                  className="w-full px-3.5 py-2.5 text-sm font-mono tracking-widest rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100"
+                />
+              </div>
+              <div className="space-y-1.5">
+                <label htmlFor="reset-new-pass" className="block text-xs font-medium text-slate-700 dark:text-slate-300">
+                  New password (min 8 characters)
+                </label>
+                <div className="relative">
+                  <input
+                    id="reset-new-pass"
+                    type={showPass ? 'text' : 'password'}
+                    required
+                    minLength={8}
+                    value={newPassword}
+                    onChange={(e) => setNewPassword(e.target.value)}
+                    placeholder="Create a strong password"
+                    className="w-full pl-3.5 pr-10 py-2.5 text-sm rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowPass((v) => !v)}
+                    className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200"
+                    aria-label={showPass ? 'Hide password' : 'Show password'}
+                  >
+                    {showPass ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                  </button>
+                </div>
+              </div>
+              <div className="space-y-1.5">
+                <label htmlFor="reset-confirm-pass" className="block text-xs font-medium text-slate-700 dark:text-slate-300">
+                  Confirm new password
+                </label>
+                <input
+                  id="reset-confirm-pass"
+                  type={showPass ? 'text' : 'password'}
+                  required
+                  minLength={8}
+                  value={confirmNewPassword}
+                  onChange={(e) => setConfirmNewPassword(e.target.value)}
+                  placeholder="Re-enter new password"
+                  className="w-full px-3.5 py-2.5 text-sm rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100"
+                />
+              </div>
+              <button
+                type="submit"
+                disabled={loading}
+                className="w-full py-2.5 px-4 text-sm font-medium text-white bg-smit-600 hover:bg-smit-700 disabled:opacity-60 rounded-md transition-colors"
+              >
+                {loading ? 'Updating password…' : 'Reset Password'}
+              </button>
+            </form>
+          )}
+
           <button
             type="button"
-            onClick={() => setMode('login')}
+            onClick={() => {
+              setError('');
+              setInfoMsg('');
+              setMode('login');
+            }}
             className="w-full text-xs text-slate-600 dark:text-slate-400 hover:underline"
           >
             Back to sign in
           </button>
-        </form>
+        </div>
       )}
     </AuthSplitShell>
   );
@@ -440,8 +623,8 @@ export function RegisterPage() {
 
   return (
     <AuthSplitShell
-      title="Student registration"
-      subtitle="Enroll your Saylani Mass IT Training profile to submit and track complaints."
+      title="Student / Member registration"
+      subtitle="Enroll your Saylani Mass IT Training or organization member profile to submit and track complaints."
     >
       {error && (
         <div className="flex items-start gap-2.5 p-3.5 rounded-md border border-rose-200 dark:border-rose-900 bg-rose-50 dark:bg-rose-950/30 text-sm text-rose-700 dark:text-rose-300">

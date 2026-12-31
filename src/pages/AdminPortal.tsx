@@ -14,6 +14,7 @@ import {
   Search,
   Download,
   FileDown,
+  KeyRound,
 } from 'lucide-react';
 import {
   ResponsiveContainer,
@@ -41,6 +42,7 @@ import {
   AdminReportsView,
   AdminSettingsView,
   AdminAuditLogsView,
+  AdminPasswordResetsView,
 } from './AdminManagementViews';
 import { useApp } from '../context/AppContext';
 import { api } from '../api/client';
@@ -494,6 +496,7 @@ export function AdminPortal() {
     { label: 'Campuses', to: '/admin/campuses', icon: MapPin },
     { label: 'Reports & Analytics', to: '/admin/reports', icon: BarChart3 },
     { label: 'Notifications', to: '/admin/notifications', icon: Bell, badge: unreadCount },
+    { label: 'Password Resets', to: '/admin/password-resets', icon: KeyRound },
     { label: 'Audit Logs', to: '/admin/audit-logs', icon: ScrollText },
     { label: 'System Settings', to: '/admin/settings', icon: Settings },
   ];
@@ -515,6 +518,7 @@ export function AdminPortal() {
         <Route path="campuses" element={<AdminCampusesView />} />
         <Route path="reports" element={<AdminReportsView />} />
         <Route path="notifications" element={<NotificationsView basePath="/admin/complaints" />} />
+        <Route path="password-resets" element={<AdminPasswordResetsView />} />
         <Route path="audit-logs" element={<AdminAuditLogsView />} />
         <Route path="settings" element={<AdminSettingsView />} />
       </Routes>

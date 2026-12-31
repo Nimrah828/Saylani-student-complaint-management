@@ -108,6 +108,7 @@ const complaintSchema = new Schema(
     attachments: { type: [Schema.Types.Mixed], default: [] },
     statusHistory: { type: [Schema.Types.Mixed], default: [] },
     investigationNotes: { type: [Schema.Types.Mixed], default: [] },
+    comments: { type: [Schema.Types.Mixed], default: [] },
     adminRemarks: { type: String },
     studentResponse: { type: String },
     resolutionDetails: { type: String },

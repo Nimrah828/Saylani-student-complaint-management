@@ -17,6 +17,8 @@ import {
   addAuditLog,
   pushNotification,
   getStorageMode,
+  createBackupSnapshot,
+  restoreBackupSnapshot,
   UPLOADS_DIR,
   LOGO_DIR,
   ensureDirectories,
@@ -143,6 +145,7 @@ function formatComplaintForRole(c: ComplaintRecord, user: UserRecord) {
   const db = getDb();
   const feedback = db.feedbacks.find((f) => f.complaintId === c.id) || null;
   const hideIdentity = user.role === 'trainer' && c.isAnonymous;
+  const commentsList = Array.isArray(c.comments) ? c.comments : [];
   const base = {
     ...c,
     studentName: hideIdentity ? 'Anonymous Student' : c.studentName,
@@ -152,6 +155,11 @@ function formatComplaintForRole(c: ComplaintRecord, user: UserRecord) {
       user.role === 'student'
         ? c.investigationNotes.filter((n) => !n.internalOnly)
         : c.investigationNotes,
+    comments: commentsList.map((cm) =>
+      hideIdentity && cm.authorRole === 'student'
+        ? { ...cm, authorName: 'Anonymous Student' }
+        : cm
+    ),
     adminRemarks: user.role === 'student' ? undefined : c.adminRemarks,
     feedback,
   };
@@ -184,6 +192,7 @@ async function createApp() {
       frameguard: false,
       contentSecurityPolicy: false,
       crossOriginEmbedderPolicy: false,
+      crossOriginOpenerPolicy: false,
       crossOriginResourcePolicy: { policy: 'cross-origin' },
     })
   );
@@ -548,32 +557,149 @@ async function createApp() {
   });
 
   app.post('/api/auth/forgot-password', authLimiter, async (req: Request, res: Response) => {
+    const db = getDb();
     const email = asStr(req.body.email, 160).toLowerCase();
+    const note = asStr(req.body.note, 300);
     if (!isValidEmail(email)) {
       res.status(400).json({ error: 'Please enter a valid email address.' });
       return;
     }
-    const smtpConfigured = Boolean(process.env.SMTP_HOST && process.env.SMTP_USER);
+
+    const matchedUser = db.users.find((u) => u.email.toLowerCase() === email && u.isActive);
+    const now = new Date().toISOString();
+
+    if (matchedUser) {
+      // Avoid flooding duplicate pending requests for the same email
+      const existing = db.passwordResetRequests.find(
+        (r) => r.email === email && (r.status === 'pending' || r.status === 'code_issued')
+      );
+      if (existing) {
+        existing.note = note || existing.note;
+        existing.requestedAt = now;
+        existing.ipAddress = req.ip;
+      } else {
+        db.passwordResetRequests.unshift({
+          id: nextId('pwr'),
+          email,
+          userId: matchedUser.id,
+          userName: matchedUser.fullName,
+          userRole: matchedUser.role,
+          note: note || undefined,
+          status: 'pending',
+          failedAttempts: 0,
+          requestedAt: now,
+          ipAddress: req.ip,
+        });
+      }
+
+      // Alert administrators so they can verify identity and issue a one-time reset code
+      db.users
+        .filter((u) => u.role === 'admin' && u.isActive)
+        .forEach((adm) => {
+          pushNotification({
+            userId: adm.id,
+            type: 'status_changed',
+            title: 'Password Reset Request',
+            message: `${matchedUser.fullName} (${matchedUser.email}) requested a password reset.`,
+          });
+        });
+
+      addAuditLog({
+        actorId: matchedUser.id,
+        actorName: matchedUser.fullName,
+        actorRole: matchedUser.role,
+        action: 'PASSWORD_RESET_REQUESTED',
+        entityType: 'auth',
+        entityId: matchedUser.id,
+        summary: `Submitted password reset request for ${email}.`,
+        ipAddress: req.ip,
+      });
+      await persistState();
+    }
+
+    // Generic response prevents email enumeration
+    res.json({
+      message:
+        'If an active account matches that email, a password reset request has been logged. Once your SCMS Administrator issues a 6-digit verification code (or if SMTP email delivery is configured), enter it in Step 2 below to set your new password.',
+    });
+  });
+
+  app.post('/api/auth/reset-password', authLimiter, async (req: Request, res: Response) => {
+    const db = getDb();
+    const email = asStr(req.body.email, 160).toLowerCase();
+    const code = asStr(req.body.code, 12).replace(/\s+/g, '');
+    const newPassword = typeof req.body.newPassword === 'string' ? req.body.newPassword : '';
+
+    if (!isValidEmail(email) || !/^\d{6}$/.test(code)) {
+      res.status(400).json({ error: 'Enter a valid email address and 6-digit verification code.' });
+      return;
+    }
+    if (newPassword.length < 8) {
+      res.status(400).json({ error: 'New password must be at least 8 characters.' });
+      return;
+    }
+
+    const request = db.passwordResetRequests.find(
+      (r) => r.email === email && r.status === 'code_issued' && r.codeHash && r.codeExpiresAt
+    );
+    if (!request || !request.codeHash || !request.codeExpiresAt) {
+      res.status(400).json({ error: 'Invalid or expired reset code.' });
+      return;
+    }
+    if (new Date(request.codeExpiresAt).getTime() < Date.now()) {
+      request.status = 'dismissed';
+      request.codeHash = undefined;
+      await persistState();
+      res.status(400).json({ error: 'This reset code has expired. Please request a new code.' });
+      return;
+    }
+    if (request.failedAttempts >= 5) {
+      request.status = 'dismissed';
+      request.codeHash = undefined;
+      await persistState();
+      res.status(429).json({ error: 'Too many invalid attempts. Please submit a new reset request.' });
+      return;
+    }
+
+    const incomingHash = crypto.createHash('sha256').update(code).digest('hex');
+    const storedBuf = Buffer.from(request.codeHash, 'hex');
+    const incomingBuf = Buffer.from(incomingHash, 'hex');
+    const matches =
+      storedBuf.length === incomingBuf.length && crypto.timingSafeEqual(storedBuf, incomingBuf);
+
+    if (!matches) {
+      request.failedAttempts += 1;
+      await persistState();
+      res.status(400).json({ error: 'Invalid verification code. Please check and try again.' });
+      return;
+    }
+
+    const target = db.users.find((u) => u.email.toLowerCase() === email && u.isActive);
+    if (!target) {
+      res.status(404).json({ error: 'Account not found or inactive.' });
+      return;
+    }
+
+    target.passwordHash = await bcrypt.hash(newPassword, 10);
+    target.updatedAt = new Date().toISOString();
+    request.status = 'completed';
+    request.codeHash = undefined;
+    request.codeExpiresAt = undefined;
+    request.resolvedAt = target.updatedAt;
+
     addAuditLog({
-      actorId: 'anonymous',
-      actorName: email,
-      actorRole: 'system',
-      action: 'PASSWORD_RESET_REQUESTED',
+      actorId: target.id,
+      actorName: target.fullName,
+      actorRole: target.role,
+      action: 'PASSWORD_RESET_COMPLETED',
       entityType: 'auth',
-      entityId: email,
-      summary: smtpConfigured
-        ? 'Password reset workflow initiated via configured SMTP gateway.'
-        : 'Password reset requested while SMTP is not yet configured; advised to contact campus admin.',
+      entityId: target.id,
+      summary: `Password successfully reset using verified one-time code.`,
       ipAddress: req.ip,
     });
     await persistState();
 
-    res.json({
-      smtpConfigured,
-      message: smtpConfigured
-        ? 'If an account matches that email, a reset link has been queued.'
-        : 'Password reset request logged. Email delivery (SMTP) is not configured in this environment yet — please contact your SCMS Administrator to reset your password.',
-    });
+    res.json({ message: 'Your password has been reset. You can now sign in with your new password.' });
   });
 
   app.get('/api/auth/me', requireAuth, (req: AuthenticatedRequest, res: Response) => {
@@ -859,6 +985,7 @@ async function createApp() {
           },
         ],
         investigationNotes: [],
+        comments: [],
         isSample: false,
         createdAt: now,
         updatedAt: now,
@@ -1203,6 +1330,86 @@ async function createApp() {
 
       await persistState();
       res.json({ complaint: formatComplaintForRole(complaint, user) });
+    }
+  );
+
+  // Two-way complaint communication thread (Student, Admin, Assigned Trainer/Staff)
+  app.post(
+    '/api/complaints/:id/comments',
+    requireAuth,
+    async (req: AuthenticatedRequest, res: Response) => {
+      const db = getDb();
+      const user = req.user!;
+      const complaint = db.complaints.find((c) => c.id === req.params.id);
+      if (!complaint) {
+        res.status(404).json({ error: 'Complaint not found.' });
+        return;
+      }
+      if (!canAccessComplaint(user, complaint)) {
+        res.status(403).json({ error: 'You are not authorized to comment on this complaint.' });
+        return;
+      }
+      const message = asStr(req.body.message, 2000);
+      if (!message) {
+        res.status(400).json({ error: 'Comment message cannot be empty.' });
+        return;
+      }
+      if (!Array.isArray(complaint.comments)) {
+        complaint.comments = [];
+      }
+
+      const now = new Date().toISOString();
+      const displayName =
+        user.role === 'student' && complaint.isAnonymous ? 'Anonymous Student' : user.fullName;
+
+      complaint.comments.push({
+        id: nextId('cmt'),
+        authorId: user.id,
+        authorName: displayName,
+        authorRole: user.role,
+        message,
+        createdAt: now,
+      });
+      complaint.updatedAt = now;
+
+      // Notify relevant participants other than the author
+      const recipients = new Set<string>();
+      if (complaint.studentUserId !== user.id) recipients.add(complaint.studentUserId);
+      if (complaint.trainerUserId && complaint.trainerUserId !== user.id) {
+        recipients.add(complaint.trainerUserId);
+      }
+      db.users
+        .filter((u) => u.role === 'admin' && u.isActive && u.id !== user.id)
+        .forEach((adm) => recipients.add(adm.id));
+
+      recipients.forEach((uid) => {
+        pushNotification({
+          userId: uid,
+          complaintId: complaint.id,
+          trackingId: complaint.trackingId,
+          type: 'comment',
+          title: `New Reply · ${complaint.trackingId}`,
+          message: `${displayName}: ${message.slice(0, 120)}`,
+        });
+        void dispatchExpoPush(uid, `Reply on ${complaint.trackingId}`, message.slice(0, 120), {
+          complaintId: complaint.id,
+          trackingId: complaint.trackingId,
+        });
+      });
+
+      addAuditLog({
+        actorId: user.id,
+        actorName: displayName,
+        actorRole: user.role,
+        action: 'COMPLAINT_COMMENT_POSTED',
+        entityType: 'complaint',
+        entityId: complaint.trackingId,
+        summary: `Posted reply on communication thread (${complaint.trackingId}).`,
+        ipAddress: req.ip,
+      });
+
+      await persistState();
+      res.status(201).json({ complaint: formatComplaintForRole(complaint, user) });
     }
   );
 
@@ -1575,6 +1782,71 @@ async function createApp() {
     res.json({ user: sanitizeUser(target) });
   });
 
+  // Admin Password Reset Request Queue
+  app.get('/api/admin/password-resets', requireAuth, requireRole('admin'), (_req: AuthenticatedRequest, res: Response) => {
+    const items = getDb().passwordResetRequests.map((r) => ({
+      id: r.id,
+      email: r.email,
+      userId: r.userId,
+      userName: r.userName,
+      userRole: r.userRole,
+      note: r.note,
+      status: r.status,
+      codeExpiresAt: r.codeExpiresAt,
+      failedAttempts: r.failedAttempts,
+      requestedAt: r.requestedAt,
+      resolvedAt: r.resolvedAt,
+    }));
+    res.json({ items });
+  });
+
+  app.post('/api/admin/password-resets/:id/issue-code', requireAuth, requireRole('admin'), async (req: AuthenticatedRequest, res: Response) => {
+    const db = getDb();
+    const request = db.passwordResetRequests.find((r) => r.id === req.params.id);
+    if (!request) {
+      res.status(404).json({ error: 'Password reset request not found.' });
+      return;
+    }
+    const code = String(crypto.randomInt(100000, 999999));
+    const expiresAt = new Date(Date.now() + 15 * 60 * 1000).toISOString();
+    request.codeHash = crypto.createHash('sha256').update(code).digest('hex');
+    request.codeExpiresAt = expiresAt;
+    request.status = 'code_issued';
+    request.failedAttempts = 0;
+
+    addAuditLog({
+      actorId: req.user!.id,
+      actorName: req.user!.fullName,
+      actorRole: 'admin',
+      action: 'PASSWORD_RESET_CODE_ISSUED',
+      entityType: 'auth',
+      entityId: request.email,
+      summary: `Issued 15-minute one-time reset code for ${request.email}.`,
+      ipAddress: req.ip,
+    });
+    await persistState();
+
+    // Return plaintext code once strictly to the authenticated Admin for secure handoff
+    res.json({
+      id: request.id,
+      email: request.email,
+      code,
+      expiresAt,
+    });
+  });
+
+  app.delete('/api/admin/password-resets/:id', requireAuth, requireRole('admin'), async (req: AuthenticatedRequest, res: Response) => {
+    const db = getDb();
+    const idx = db.passwordResetRequests.findIndex((r) => r.id === req.params.id);
+    if (idx === -1) {
+      res.status(404).json({ error: 'Password reset request not found.' });
+      return;
+    }
+    db.passwordResetRequests.splice(idx, 1);
+    await persistState();
+    res.json({ ok: true });
+  });
+
   // Campuses CRUD
   app.get('/api/admin/campuses', requireAuth, requireRole('admin'), (_req: AuthenticatedRequest, res: Response) => {
     res.json({ items: getDb().campuses });
@@ -1819,6 +2091,82 @@ async function createApp() {
     await persistState();
     res.json({ ok: true });
   });
+
+  // Admin Database Backup & Restore
+  const backupUpload = multer({
+    storage: multer.memoryStorage(),
+    limits: { fileSize: 8 * 1024 * 1024 },
+    fileFilter: (_req, file, cb) => {
+      if (file.mimetype === 'application/json' || file.originalname.toLowerCase().endsWith('.json')) {
+        cb(null, true);
+      } else {
+        cb(new Error('Only .json backup files are allowed.'));
+      }
+    },
+  });
+
+  app.get('/api/admin/backup', requireAuth, requireRole('admin'), (req: AuthenticatedRequest, res: Response) => {
+    const snapshot = createBackupSnapshot();
+    const dateStamp = new Date().toISOString().slice(0, 10);
+    addAuditLog({
+      actorId: req.user!.id,
+      actorName: req.user!.fullName,
+      actorRole: 'admin',
+      action: 'DATABASE_BACKUP_DOWNLOADED',
+      entityType: 'settings',
+      entityId: 'scms-backup',
+      summary: `Exported database backup (${snapshot.data.complaints.length} complaints, ${snapshot.data.users.length} users).`,
+      ipAddress: req.ip,
+    });
+    res.setHeader('Content-Type', 'application/json; charset=utf-8');
+    res.setHeader('Content-Disposition', `attachment; filename="scms-backup-${dateStamp}.json"`);
+    res.send(JSON.stringify(snapshot, null, 2));
+  });
+
+  app.post(
+    '/api/admin/backup/restore',
+    requireAuth,
+    requireRole('admin'),
+    (req: AuthenticatedRequest, res: Response, next) => {
+      backupUpload.single('backup')(req, res, (err) => {
+        if (err) {
+          res.status(400).json({ error: (err as Error).message });
+          return;
+        }
+        next();
+      });
+    },
+    async (req: AuthenticatedRequest, res: Response) => {
+      try {
+        if (!req.file) {
+          res.status(400).json({ error: 'Please select a valid SCMS backup (.json) file.' });
+          return;
+        }
+        let parsed: unknown;
+        try {
+          parsed = JSON.parse(req.file.buffer.toString('utf-8'));
+        } catch {
+          res.status(400).json({ error: 'The selected file does not contain valid JSON.' });
+          return;
+        }
+        const counts = await restoreBackupSnapshot(parsed, req.user!.id);
+        addAuditLog({
+          actorId: req.user!.id,
+          actorName: req.user!.fullName,
+          actorRole: 'admin',
+          action: 'DATABASE_BACKUP_RESTORED',
+          entityType: 'settings',
+          entityId: 'scms-backup',
+          summary: `Restored backup (${counts.complaints} complaints, ${counts.users} users, ${counts.campuses} campuses, ${counts.departments} departments).`,
+          ipAddress: req.ip,
+        });
+        await persistState();
+        res.json({ ok: true, counts });
+      } catch (err) {
+        res.status(400).json({ error: (err as Error).message || 'Could not restore backup.' });
+      }
+    }
+  );
 
   // 404 for unknown API routes
   app.use('/api/*', (_req: Request, res: Response) => {

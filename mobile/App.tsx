@@ -47,9 +47,12 @@ export default function App() {
   const [user, setUser] = useState<MobileLoginResponse['user'] | null>(null);
   const [activeTab, setActiveTab] = useState<Tab>('dashboard');
 
-  // Login State
+  // Login & Password Reset State
+  const [authMode, setAuthMode] = useState<'login' | 'forgot' | 'reset'>('login');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
+  const [resetCode, setResetCode] = useState('');
+  const [newPassword, setNewPassword] = useState('');
   const [authLoading, setAuthLoading] = useState(false);
 
   // Dashboard / Notifications State
@@ -123,6 +126,55 @@ export default function App() {
     }
   };
 
+  const handleRequestReset = async () => {
+    if (!email.trim()) {
+      Alert.alert('Email required', 'Enter your registered email address first.');
+      return;
+    }
+    setAuthLoading(true);
+    try {
+      const { data } = await mobileApi.post<{ message: string }>('/auth/forgot-password', {
+        email: email.trim(),
+      });
+      Alert.alert('Request sent', data.message || 'Contact campus admin for your 6-digit reset code.');
+      setAuthMode('reset');
+    } catch (err: unknown) {
+      const message =
+        (err as { response?: { data?: { error?: string } } })?.response?.data?.error ||
+        'Could not submit password reset request.';
+      Alert.alert('Request failed', message);
+    } finally {
+      setAuthLoading(false);
+    }
+  };
+
+  const handleCompleteReset = async () => {
+    if (!email.trim() || !/^\d{6}$/.test(resetCode.trim()) || newPassword.length < 8) {
+      Alert.alert('Check fields', 'Enter email, 6-digit numeric reset code, and a new password (min 8 chars).');
+      return;
+    }
+    setAuthLoading(true);
+    try {
+      const { data } = await mobileApi.post<{ message: string }>('/auth/reset-password', {
+        email: email.trim(),
+        code: resetCode.trim(),
+        newPassword,
+      });
+      Alert.alert('Password updated', data.message || 'You can now sign in with your new password.');
+      setResetCode('');
+      setNewPassword('');
+      setPassword('');
+      setAuthMode('login');
+    } catch (err: unknown) {
+      const message =
+        (err as { response?: { data?: { error?: string } } })?.response?.data?.error ||
+        'Could not reset password. Verify the code and try again.';
+      Alert.alert('Reset failed', message);
+    } finally {
+      setAuthLoading(false);
+    }
+  };
+
   const handleSubmit = async () => {
     if (!user || !title.trim() || !description.trim()) {
       Alert.alert('Incomplete form', 'Please enter a title and description.');
@@ -187,22 +239,85 @@ export default function App() {
               onChangeText={setEmail}
             />
 
-            <Text style={styles.label}>Password</Text>
-            <TextInput
-              style={styles.input}
-              secureTextEntry
-              placeholder="Enter password"
-              value={password}
-              onChangeText={setPassword}
-            />
+            {authMode === 'login' && (
+              <>
+                <Text style={styles.label}>Password</Text>
+                <TextInput
+                  style={styles.input}
+                  secureTextEntry
+                  placeholder="Enter password"
+                  value={password}
+                  onChangeText={setPassword}
+                />
 
-            <TouchableOpacity style={styles.primaryBtn} onPress={handleLogin} disabled={authLoading}>
-              {authLoading ? (
-                <ActivityIndicator color="#fff" />
-              ) : (
-                <Text style={styles.primaryBtnText}>Sign In</Text>
-              )}
-            </TouchableOpacity>
+                <TouchableOpacity onPress={() => setAuthMode('forgot')} style={styles.linkBtnRight}>
+                  <Text style={styles.linkText}>Forgot password?</Text>
+                </TouchableOpacity>
+
+                <TouchableOpacity style={styles.primaryBtn} onPress={handleLogin} disabled={authLoading}>
+                  {authLoading ? (
+                    <ActivityIndicator color="#fff" />
+                  ) : (
+                    <Text style={styles.primaryBtnText}>Sign In</Text>
+                  )}
+                </TouchableOpacity>
+              </>
+            )}
+
+            {authMode === 'forgot' && (
+              <>
+                <Text style={styles.helperText}>
+                  Submit a reset request. Your campus administrator will issue a 6-digit code valid for 15 minutes.
+                </Text>
+                <TouchableOpacity style={styles.primaryBtn} onPress={handleRequestReset} disabled={authLoading}>
+                  {authLoading ? (
+                    <ActivityIndicator color="#fff" />
+                  ) : (
+                    <Text style={styles.primaryBtnText}>Request Reset Code</Text>
+                  )}
+                </TouchableOpacity>
+                <TouchableOpacity onPress={() => setAuthMode('reset')} style={styles.linkBtnCenter}>
+                  <Text style={styles.linkText}>Already have a 6-digit code?</Text>
+                </TouchableOpacity>
+                <TouchableOpacity onPress={() => setAuthMode('login')} style={styles.linkBtnCenter}>
+                  <Text style={styles.linkMuted}>Back to sign in</Text>
+                </TouchableOpacity>
+              </>
+            )}
+
+            {authMode === 'reset' && (
+              <>
+                <Text style={styles.label}>6-Digit Reset Code</Text>
+                <TextInput
+                  style={styles.input}
+                  keyboardType="number-pad"
+                  maxLength={6}
+                  placeholder="123456"
+                  value={resetCode}
+                  onChangeText={(txt) => setResetCode(txt.replace(/\D/g, '').slice(0, 6))}
+                />
+
+                <Text style={styles.label}>New Password (min 8 characters)</Text>
+                <TextInput
+                  style={styles.input}
+                  secureTextEntry
+                  placeholder="Enter new password"
+                  value={newPassword}
+                  onChangeText={setNewPassword}
+                />
+
+                <TouchableOpacity style={styles.primaryBtn} onPress={handleCompleteReset} disabled={authLoading}>
+                  {authLoading ? (
+                    <ActivityIndicator color="#fff" />
+                  ) : (
+                    <Text style={styles.primaryBtnText}>Reset Password</Text>
+                  )}
+                </TouchableOpacity>
+                <TouchableOpacity onPress={() => setAuthMode('login')} style={styles.linkBtnCenter}>
+                  <Text style={styles.linkMuted}>Back to sign in</Text>
+                </TouchableOpacity>
+              </>
+            )}
           </View>
 
           <Text style={styles.endpointNote}>
@@ -385,4 +500,9 @@ const styles = StyleSheet.create({
   catText: { fontSize: 12, color: '#334155' },
   catTextActive: { color: '#00446E', fontWeight: '600' },
   switchRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginTop: 14 },
+  helperText: { fontSize: 12, color: '#475569', lineHeight: 18, marginTop: 10 },
+  linkBtnRight: { alignSelf: 'flex-end', marginTop: 8 },
+  linkBtnCenter: { alignSelf: 'center', marginTop: 12 },
+  linkText: { fontSize: 12, fontWeight: '600', color: '#0068A5' },
+  linkMuted: { fontSize: 12, fontWeight: '500', color: '#64748B' },
 });

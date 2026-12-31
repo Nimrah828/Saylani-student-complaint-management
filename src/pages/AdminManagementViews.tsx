@@ -7,8 +7,11 @@ import {
   Download,
   FileDown,
   Star,
+  Copy,
+  Check,
+  Database,
 } from 'lucide-react';
-import { api, extractApiError } from '../api/client';
+import { api, extractApiError, getAuthToken } from '../api/client';
 import { useApp } from '../context/AppContext';
 import {
   AnalyticsPayload,
@@ -18,6 +21,7 @@ import {
   ComplaintItem,
   DepartmentSummary,
   FeedbackItem,
+  PasswordResetRequestItem,
 } from '../types';
 import { formatDateTime } from '../components/StatusLabel';
 import { exportComplaintsToExcel, exportComplaintsToPDF } from '../components/ExportUtils';
@@ -497,6 +501,14 @@ export function AdminSettingsView() {
   const [defaultSlaHours, setDefaultSlaHours] = useState(String(config?.settings.defaultSlaHours || 48));
   const [saving, setSaving] = useState(false);
   const [uploadingLogo, setUploadingLogo] = useState(false);
+  const [downloadingBackup, setDownloadingBackup] = useState(false);
+  const [restoringBackup, setRestoringBackup] = useState(false);
+  const [restoreSummary, setRestoreSummary] = useState<{
+    complaints: number;
+    users: number;
+    campuses: number;
+    departments: number;
+  } | null>(null);
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -540,6 +552,50 @@ export function AdminSettingsView() {
       showToast('Custom logo removed.');
     } catch (err) {
       showToast(extractApiError(err), 'error');
+    }
+  };
+
+  const handleDownloadBackup = async () => {
+    setDownloadingBackup(true);
+    try {
+      const token = getAuthToken();
+      const resp = await fetch('/api/admin/backup', {
+        headers: token ? { Authorization: `Bearer ${token}` } : {},
+      });
+      if (!resp.ok) throw new Error('Backup download failed.');
+      const blob = await resp.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `scms-backup-${new Date().toISOString().slice(0, 10)}.json`;
+      a.click();
+      URL.revokeObjectURL(url);
+      showToast('Full database backup downloaded.');
+    } catch {
+      showToast('Could not download backup file.', 'error');
+    } finally {
+      setDownloadingBackup(false);
+    }
+  };
+
+  const handleRestoreBackup = async (file: File | null) => {
+    if (!file) return;
+    setRestoringBackup(true);
+    setRestoreSummary(null);
+    try {
+      const fd = new FormData();
+      fd.append('backup', file);
+      const { data } = await api.post<{
+        ok: boolean;
+        counts: { complaints: number; users: number; campuses: number; departments: number };
+      }>('/admin/backup/restore', fd);
+      setRestoreSummary(data.counts);
+      await refreshConfig();
+      showToast(`Backup restored: ${data.counts.complaints} complaints loaded.`);
+    } catch (err) {
+      showToast(extractApiError(err, 'Could not restore backup file.'), 'error');
+    } finally {
+      setRestoringBackup(false);
     }
   };
 
@@ -612,11 +668,75 @@ export function AdminSettingsView() {
         </button>
       </form>
 
-      {/* Integration Readiness */}
-      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-6 space-y-2 text-xs text-slate-600 dark:text-slate-400">
-        <p className="text-sm font-bold text-slate-900 dark:text-slate-100">Backend integrations</p>
-        <p>Database engine: <strong className="text-slate-800 dark:text-slate-200">{config?.mongoConnected ? 'MongoDB (Mongoose)' : 'Local persistent disk store (.data/scms-db.json) — set MONGODB_URI to connect MongoDB Atlas'}</strong></p>
-        <p>Email notifications (SMTP): <strong className="text-slate-800 dark:text-slate-200">{config?.settings.smtpConfigured ? 'Configured' : 'Placeholder — set SMTP_HOST, SMTP_USER, SMTP_PASS in environment'}</strong></p>
+      {/* Permanent Database & Backup / Restore */}
+      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-6 space-y-5">
+        <div className="flex items-start gap-3">
+          <Database className="h-5 w-5 text-smit-600 dark:text-smit-400 shrink-0 mt-0.5" />
+          <div className="space-y-1">
+            <h2 className="font-display text-base font-bold text-slate-900 dark:text-slate-100">
+              Database storage &amp; backup recovery
+            </h2>
+            <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
+              Current engine:{' '}
+              <strong className={config?.mongoConnected ? 'text-smit-green-700 dark:text-smit-green-400' : 'text-amber-700 dark:text-amber-400'}>
+                {config?.mongoConnected
+                  ? 'MongoDB Atlas connected (permanent cloud storage)'
+                  : 'Local preview disk (.data/scms-db.json) — temporary across container restarts'}
+              </strong>
+            </p>
+          </div>
+        </div>
+
+        {!config?.mongoConnected && (
+          <div className="p-4 rounded-lg bg-amber-50/70 dark:bg-amber-950/25 border border-amber-200 dark:border-amber-900 text-xs text-amber-900 dark:text-amber-200 space-y-2 leading-relaxed">
+            <p className="font-semibold">To ensure complaints never reset after inactivity or restarts:</p>
+            <ol className="list-decimal list-inside space-y-1">
+              <li>Create a free cluster at MongoDB Atlas (mongodb.com/atlas) and copy your connection URI.</li>
+              <li>Open the hosting <strong>Secrets / Environment Variables</strong> panel and add <code className="font-mono">MONGODB_URI</code> (plus a fixed <code className="font-mono">JWT_SECRET</code>).</li>
+              <li>Restart the app — all complaints, comments, users, and audit logs will persist permanently in MongoDB.</li>
+            </ol>
+          </div>
+        )}
+
+        <div className="flex flex-wrap items-center gap-3 pt-1">
+          <button
+            type="button"
+            disabled={downloadingBackup}
+            onClick={() => void handleDownloadBackup()}
+            className="inline-flex items-center gap-2 px-4 py-2 text-xs font-medium text-white bg-smit-600 hover:bg-smit-700 disabled:opacity-60 rounded-md"
+          >
+            <Download className="h-3.5 w-3.5" />
+            <span>{downloadingBackup ? 'Exporting…' : 'Download Full Backup (.json)'}</span>
+          </button>
+
+          <label className="inline-flex items-center gap-2 px-4 py-2 text-xs font-medium text-slate-700 dark:text-slate-200 border border-slate-300 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 rounded-md cursor-pointer">
+            <Upload className="h-3.5 w-3.5" />
+            <span>{restoringBackup ? 'Restoring…' : 'Restore Backup (.json)'}</span>
+            <input
+              type="file"
+              accept=".json,application/json"
+              className="hidden"
+              onChange={(e) => {
+                const file = e.target.files?.[0] || null;
+                e.target.value = '';
+                void handleRestoreBackup(file);
+              }}
+            />
+          </label>
+        </div>
+
+        {restoreSummary && (
+          <p className="text-xs font-medium text-smit-green-700 dark:text-smit-green-400">
+            Restored {restoreSummary.complaints} complaints, {restoreSummary.users} users, {restoreSummary.campuses} campuses, and {restoreSummary.departments} departments.
+          </p>
+        )}
+
+        <p className="text-xs text-slate-500 dark:text-slate-400 pt-2 border-t border-slate-100 dark:border-slate-800">
+          Email notifications (SMTP):{' '}
+          <strong className="text-slate-700 dark:text-slate-200">
+            {config?.settings.smtpConfigured ? 'Configured' : 'Not configured — add SMTP_HOST, SMTP_USER, SMTP_PASS in Secrets'}
+          </strong>
+        </p>
       </div>
     </div>
   );
@@ -652,6 +772,185 @@ export function AdminAuditLogsView() {
             ))}
           </tbody>
         </table>
+      </div>
+    </div>
+  );
+}
+
+export function AdminPasswordResetsView() {
+  const { showToast } = useApp();
+  const [items, setItems] = useState<PasswordResetRequestItem[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [issuingId, setIssuingId] = useState<string | null>(null);
+  const [issuedCode, setIssuedCode] = useState<{ email: string; code: string; expiresAt: string } | null>(null);
+  const [copied, setCopied] = useState(false);
+
+  const load = useCallback(async () => {
+    setLoading(true);
+    try {
+      const { data } = await api.get<{ items: PasswordResetRequestItem[] }>('/admin/password-resets');
+      setItems(data.items);
+    } catch (err) {
+      showToast(extractApiError(err, 'Could not load password reset requests.'), 'error');
+    } finally {
+      setLoading(false);
+    }
+  }, [showToast]);
+
+  useEffect(() => {
+    void load();
+  }, [load]);
+
+  const handleIssueCode = async (req: PasswordResetRequestItem) => {
+    setIssuingId(req.id);
+    setCopied(false);
+    try {
+      const { data } = await api.post<{ id: string; email: string; code: string; expiresAt: string }>(
+        `/admin/password-resets/${req.id}/issue-code`
+      );
+      setIssuedCode({ email: data.email, code: data.code, expiresAt: data.expiresAt });
+      showToast(`One-time reset code issued for ${data.email}.`);
+      void load();
+    } catch (err) {
+      showToast(extractApiError(err, 'Could not issue reset code.'), 'error');
+    } finally {
+      setIssuingId(null);
+    }
+  };
+
+  const handleDismiss = async (id: string) => {
+    try {
+      await api.delete(`/admin/password-resets/${id}`);
+      showToast('Password reset request dismissed.');
+      setItems((prev) => prev.filter((item) => item.id !== id));
+    } catch (err) {
+      showToast(extractApiError(err, 'Could not dismiss request.'), 'error');
+    }
+  };
+
+  const handleCopyCode = async () => {
+    if (!issuedCode) return;
+    try {
+      await navigator.clipboard.writeText(issuedCode.code);
+      setCopied(true);
+      showToast('6-digit code copied to clipboard.');
+    } catch {
+      showToast('Select and copy the code manually.', 'error');
+    }
+  };
+
+  return (
+    <div className="space-y-6">
+      <div>
+        <h1 className="font-display text-2xl font-bold text-slate-900 dark:text-slate-50">
+          Password reset requests
+        </h1>
+        <p className="text-sm text-slate-600 dark:text-slate-400 mt-1">
+          Verify the user&apos;s identity, then issue a one-time 6-digit code valid for 15 minutes.
+        </p>
+      </div>
+
+      {issuedCode && (
+        <div className="p-5 rounded-xl border border-smit-green-300 dark:border-smit-green-800 bg-smit-green-50/70 dark:bg-smit-green-950/25 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+          <div className="space-y-1">
+            <p className="text-xs font-semibold text-smit-green-800 dark:text-smit-green-300">
+              One-time reset code generated (shown once)
+            </p>
+            <p className="text-sm text-slate-700 dark:text-slate-200">
+              Account: <span className="font-medium">{issuedCode.email}</span> · Expires{' '}
+              <span className="font-mono text-xs">{formatDateTime(issuedCode.expiresAt)}</span>
+            </p>
+          </div>
+          <div className="flex items-center gap-3">
+            <span className="font-mono text-2xl font-bold tracking-[0.25em] text-slate-900 dark:text-slate-50 px-4 py-2 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700">
+              {issuedCode.code}
+            </span>
+            <button
+              type="button"
+              onClick={() => void handleCopyCode()}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-white bg-smit-600 hover:bg-smit-700 rounded-md"
+            >
+              {copied ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
+              <span>{copied ? 'Copied' : 'Copy'}</span>
+            </button>
+          </div>
+        </div>
+      )}
+
+      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl overflow-x-auto">
+        {loading ? (
+          <div className="p-8 text-sm text-slate-500">Loading reset requests…</div>
+        ) : items.length === 0 ? (
+          <div className="p-10 text-center text-sm text-slate-500 dark:text-slate-400">
+            No pending password reset requests.
+          </div>
+        ) : (
+          <table className="w-full text-left text-sm">
+            <thead>
+              <tr className="border-b border-slate-200 dark:border-slate-800 text-xs font-medium text-slate-500 dark:text-slate-400">
+                <th className="py-3 px-4">Email</th>
+                <th className="py-3 px-4">Account</th>
+                <th className="py-3 px-4">Note</th>
+                <th className="py-3 px-4">Status</th>
+                <th className="py-3 px-4">Requested</th>
+                <th className="py-3 px-4 text-right">Actions</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-100 dark:divide-slate-800/70">
+              {items.map((req) => (
+                <tr key={req.id}>
+                  <td className="py-3 px-4 font-medium whitespace-nowrap">{req.email}</td>
+                  <td className="py-3 px-4 text-xs text-slate-600 dark:text-slate-300 whitespace-nowrap">
+                    {req.userName ? `${req.userName} · ${req.userRole}` : 'Unmatched email'}
+                  </td>
+                  <td className="py-3 px-4 text-xs text-slate-600 dark:text-slate-400 max-w-[220px] truncate">
+                    {req.note || '—'}
+                  </td>
+                  <td className="py-3 px-4 text-xs font-medium whitespace-nowrap">
+                    <span
+                      className={
+                        req.status === 'completed'
+                          ? 'text-smit-green-700 dark:text-smit-green-400'
+                          : req.status === 'code_issued'
+                            ? 'text-smit-600 dark:text-smit-400'
+                            : 'text-amber-700 dark:text-amber-400'
+                      }
+                    >
+                      {req.status === 'code_issued'
+                        ? 'Code Issued'
+                        : req.status === 'completed'
+                          ? 'Completed'
+                          : 'Pending'}
+                    </span>
+                  </td>
+                  <td className="py-3 px-4 font-mono text-xs tabular-nums text-slate-500 whitespace-nowrap">
+                    {formatDateTime(req.requestedAt)}
+                  </td>
+                  <td className="py-3 px-4 text-right whitespace-nowrap space-x-3">
+                    {req.userId && req.status !== 'completed' && (
+                      <button
+                        type="button"
+                        disabled={issuingId === req.id}
+                        onClick={() => void handleIssueCode(req)}
+                        className="inline-flex items-center gap-1 text-xs font-medium text-smit-600 dark:text-smit-400 hover:underline disabled:opacity-50"
+                      >
+                        <KeyRound className="h-3.5 w-3.5" />
+                        <span>{issuingId === req.id ? 'Issuing…' : req.status === 'code_issued' ? 'Reissue Code' : 'Issue Code'}</span>
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => void handleDismiss(req.id)}
+                      className="text-xs text-slate-500 hover:text-rose-600 dark:hover:text-rose-400"
+                    >
+                      Dismiss
+                    </button>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        )}
       </div>
     </div>
   );

@@ -8,6 +8,8 @@ import {
   RotateCcw,
   AlertCircle,
   Lock,
+  MessageSquare,
+  Send,
 } from 'lucide-react';
 import { api, extractApiError, getAuthToken } from '../api/client';
 import { useApp } from '../context/AppContext';
@@ -48,6 +50,10 @@ export function ComplaintDetailView({ backPath }: { backPath: string }) {
   const [markInProgress, setMarkInProgress] = useState(false);
   const [markComplete, setMarkComplete] = useState(false);
   const [savingNote, setSavingNote] = useState(false);
+
+  // Shared communication thread (comments)
+  const [commentText, setCommentText] = useState('');
+  const [postingComment, setPostingComment] = useState(false);
 
   // Student reopen & feedback
   const [reopenOpen, setReopenOpen] = useState(false);
@@ -158,6 +164,26 @@ export function ComplaintDetailView({ backPath }: { backPath: string }) {
       showToast(extractApiError(err), 'error');
     } finally {
       setSavingNote(false);
+    }
+  };
+
+  const handlePostComment = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!complaint || !commentText.trim()) return;
+    setPostingComment(true);
+    try {
+      const { data } = await api.post<{ complaint: ComplaintItem }>(
+        `/complaints/${complaint.id}/comments`,
+        { message: commentText.trim() }
+      );
+      setComplaint(data.complaint);
+      setCommentText('');
+      showToast('Comment posted to conversation thread.');
+      void refreshNotifications();
+    } catch (err) {
+      showToast(extractApiError(err, 'Could not post comment.'), 'error');
+    } finally {
+      setPostingComment(false);
     }
   };
 
@@ -376,6 +402,83 @@ export function ComplaintDetailView({ backPath }: { backPath: string }) {
           Resolution timeline
         </h2>
         <WorkflowTimeline currentStatus={complaint.status} history={complaint.statusHistory} />
+      </div>
+
+      {/* Communication Thread (Student, Trainer & Admin) */}
+      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-6 space-y-5">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <MessageSquare className="h-4.5 w-4.5 text-smit-600 dark:text-smit-400" />
+            <h2 className="font-display text-lg font-bold text-slate-900 dark:text-slate-50">
+              Communication thread
+            </h2>
+          </div>
+          <span className="text-xs text-slate-500 dark:text-slate-400 tabular-nums">
+            {(complaint.comments || []).length} message{(complaint.comments || []).length === 1 ? '' : 's'}
+          </span>
+        </div>
+
+        {(complaint.comments || []).length === 0 ? (
+          <p className="text-sm text-slate-500 dark:text-slate-400">
+            No messages yet. Use this thread to ask follow-up questions or share quick updates on this complaint.
+          </p>
+        ) : (
+          <div className="space-y-3">
+            {(complaint.comments || []).map((c) => {
+              const isSelf = c.authorId === user?.id;
+              return (
+                <div
+                  key={c.id}
+                  className={`p-4 rounded-lg border space-y-1.5 ${
+                    isSelf
+                      ? 'bg-smit-50/70 dark:bg-smit-950/30 border-smit-200 dark:border-smit-800'
+                      : 'bg-slate-50/70 dark:bg-slate-800/40 border-slate-200 dark:border-slate-800'
+                  }`}
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500 dark:text-slate-400">
+                    <span className="font-semibold text-slate-800 dark:text-slate-200">
+                      {c.authorName}
+                      {isSelf ? ' (You)' : ''} · {c.authorRole.charAt(0).toUpperCase() + c.authorRole.slice(1)}
+                    </span>
+                    <span className="font-mono tabular-nums">{formatDateTime(c.createdAt)}</span>
+                  </div>
+                  <p className="text-sm text-slate-700 dark:text-slate-200 whitespace-pre-wrap leading-relaxed">
+                    {c.message}
+                  </p>
+                </div>
+              );
+            })}
+          </div>
+        )}
+
+        <form onSubmit={handlePostComment} className="space-y-3 pt-4 border-t border-slate-200 dark:border-slate-800">
+          <label htmlFor="complaint-comment-input" className="block text-xs font-medium text-slate-700 dark:text-slate-300">
+            Post a message on this complaint
+          </label>
+          <textarea
+            id="complaint-comment-input"
+            rows={2}
+            required
+            maxLength={2000}
+            value={commentText}
+            onChange={(e) => setCommentText(e.target.value)}
+            placeholder="Write a reply, clarification, or status follow-up…"
+            className="w-full px-3.5 py-2.5 text-sm rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100"
+          />
+          <div className="flex items-center justify-between gap-3">
+            <span className="text-xs text-slate-500 dark:text-slate-400">
+              Visible to the complainant, assigned staff, and administrators.
+            </span>
+            <button
+              type="submit"
+              disabled={postingComment || !commentText.trim()}
+              className="inline-flex items-center gap-1.5 px-4 py-2 text-sm font-medium text-white bg-smit-600 hover:bg-smit-700 disabled:opacity-60 rounded-md whitespace-nowrap"
+            >
+              <Send className="h-3.5 w-3.5" />
+              <span>{postingComment ? 'Sending…' : 'Send Comment'}</span>
+            </button>
+          </div>
+        </form>
       </div>
 
       {/* Investigation Notes (visible to all authorized roles; internal notes stripped by server for students) */}

@@ -115,6 +115,29 @@ export interface InvestigationNote {
   createdAt: string;
 }
 
+export interface ComplaintComment {
+  id: string;
+  authorId: string;
+  authorName: string;
+  authorRole: UserRole;
+  message: string;
+  createdAt: string;
+}
+
+export interface PasswordResetRequestItem {
+  id: string;
+  email: string;
+  userId?: string;
+  userName?: string;
+  userRole?: UserRole;
+  note?: string;
+  status: 'pending' | 'code_issued' | 'completed' | 'dismissed';
+  codeExpiresAt?: string;
+  failedAttempts: number;
+  requestedAt: string;
+  resolvedAt?: string;
+}
+
 export interface FeedbackItem {
   id: string;
   complaintId: string;
@@ -162,6 +185,7 @@ export interface ComplaintItem {
   attachments: ComplaintAttachment[];
   statusHistory: StatusHistoryEntry[];
   investigationNotes: InvestigationNote[];
+  comments: ComplaintComment[];
   adminRemarks?: string;
   studentResponse?: string;
   resolutionDetails?: string;

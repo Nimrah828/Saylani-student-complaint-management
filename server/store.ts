@@ -33,7 +33,7 @@ export async function initDatabase(): Promise<void> {
       storageMode = 'mongodb';
       const existing = await StateSnapshotModel.findOne({ key: 'primary' }).lean() as { payload?: DatabaseState } | null;
       if (existing && existing.payload) {
-        state = existing.payload;
+        state = normalizeLoadedState(existing.payload);
       } else {
         state = createInitialSeedState();
         await persistState();
@@ -76,13 +76,24 @@ export async function initDatabase(): Promise<void> {
   }
 }
 
+function normalizeLoadedState(loaded: DatabaseState): DatabaseState {
+  if (!Array.isArray(loaded.passwordResetRequests)) {
+    loaded.passwordResetRequests = [];
+  }
+  loaded.complaints = loaded.complaints.map((c) => ({
+    ...c,
+    comments: Array.isArray(c.comments) ? c.comments : [],
+  }));
+  return loaded;
+}
+
 function loadFromDisk(): void {
   try {
     if (fs.existsSync(DB_FILE)) {
       const raw = fs.readFileSync(DB_FILE, 'utf-8');
       const parsed = JSON.parse(raw) as DatabaseState;
       if (parsed && Array.isArray(parsed.users) && Array.isArray(parsed.complaints)) {
-        state = parsed;
+        state = normalizeLoadedState(parsed);
         return;
       }
     }
@@ -153,4 +164,126 @@ export function pushNotification(entry: Omit<NotificationRecord, 'id' | 'created
     state.notifications.length = 1000;
   }
   return ntf;
+}
+
+export interface BackupSnapshot {
+  format: 'scms-backup-v1';
+  exportedAt: string;
+  data: Omit<DatabaseState, 'passwordResetRequests'> & {
+    passwordResetRequests: Array<Omit<DatabaseState['passwordResetRequests'][number], 'codeHash'>>;
+  };
+}
+
+export function createBackupSnapshot(): BackupSnapshot {
+  return {
+    format: 'scms-backup-v1',
+    exportedAt: new Date().toISOString(),
+    data: {
+      version: state.version,
+      sequence: state.sequence,
+      adminClaimed: state.adminClaimed,
+      settings: { ...state.settings },
+      campuses: state.campuses.map((c) => ({ ...c })),
+      departments: state.departments.map((d) => ({ ...d })),
+      users: state.users.map((u) => ({ ...u })),
+      studentProfiles: state.studentProfiles.map((p) => ({ ...p })),
+      trainerProfiles: state.trainerProfiles.map((p) => ({ ...p })),
+      complaints: state.complaints.map((c) => ({
+        ...c,
+        comments: Array.isArray(c.comments) ? c.comments.map((cm) => ({ ...cm })) : [],
+        statusHistory: Array.isArray(c.statusHistory) ? c.statusHistory.map((h) => ({ ...h })) : [],
+        investigationNotes: Array.isArray(c.investigationNotes) ? c.investigationNotes.map((n) => ({ ...n })) : [],
+        attachments: Array.isArray(c.attachments) ? c.attachments.map((a) => ({ ...a })) : [],
+      })),
+      feedbacks: state.feedbacks.map((f) => ({ ...f })),
+      notifications: state.notifications.map((n) => ({ ...n })),
+      auditLogs: state.auditLogs.map((a) => ({ ...a })),
+      passwordResetRequests: state.passwordResetRequests.map(({ codeHash: _ignored, ...rest }) => ({ ...rest })),
+    },
+  };
+}
+
+export async function restoreBackupSnapshot(
+  raw: unknown,
+  currentAdminId: string
+): Promise<{ complaints: number; users: number; campuses: number; departments: number }> {
+  if (!raw || typeof raw !== 'object') {
+    throw new Error('Invalid backup file format.');
+  }
+  const envelope = raw as Partial<BackupSnapshot>;
+  if (envelope.format !== 'scms-backup-v1' || !envelope.data || typeof envelope.data !== 'object') {
+    throw new Error('Unsupported backup format. Please upload a valid SCMS backup JSON file.');
+  }
+  const d = envelope.data;
+  if (
+    !Array.isArray(d.users) ||
+    !Array.isArray(d.complaints) ||
+    !Array.isArray(d.campuses) ||
+    !Array.isArray(d.departments)
+  ) {
+    throw new Error('Backup file is missing required collections (users, complaints, campuses, departments).');
+  }
+
+  for (const c of d.complaints) {
+    if (!c || typeof c.id !== 'string' || typeof c.trackingId !== 'string' || typeof c.title !== 'string') {
+      throw new Error('Backup file contains an invalid complaint record.');
+    }
+  }
+  for (const u of d.users) {
+    if (!u || typeof u.id !== 'string' || typeof u.email !== 'string' || typeof u.role !== 'string') {
+      throw new Error('Backup file contains an invalid user record.');
+    }
+  }
+
+  const currentAdmin = state.users.find((u) => u.id === currentAdminId && u.role === 'admin');
+  const nextUsers = [...d.users];
+  if (currentAdmin && !nextUsers.some((u) => u.id === currentAdmin.id || u.email.toLowerCase() === currentAdmin.email.toLowerCase())) {
+    nextUsers.unshift(currentAdmin);
+  }
+
+  // Ensure future tracking IDs never collide with restored records
+  let maxSeq = Number(d.sequence) || 0;
+  for (const c of d.complaints) {
+    const match = /-(\d+)$/.exec(c.trackingId);
+    if (match) {
+      const n = Number(match[1]);
+      if (Number.isFinite(n) && n > maxSeq) maxSeq = n;
+    }
+  }
+
+  const normalizedComplaints = d.complaints.map((c) => ({
+    ...c,
+    comments: Array.isArray(c.comments) ? c.comments : [],
+    statusHistory: Array.isArray(c.statusHistory) ? c.statusHistory : [],
+    investigationNotes: Array.isArray(c.investigationNotes) ? c.investigationNotes : [],
+    attachments: Array.isArray(c.attachments) ? c.attachments : [],
+  }));
+
+  state = {
+    version: typeof d.version === 'number' ? d.version : state.version,
+    sequence: maxSeq,
+    adminClaimed: nextUsers.some((u) => u.role === 'admin' && Boolean(u.passwordHash)),
+    settings: d.settings && typeof d.settings === 'object' ? { ...state.settings, ...d.settings } : state.settings,
+    campuses: d.campuses,
+    departments: d.departments,
+    users: nextUsers,
+    studentProfiles: Array.isArray(d.studentProfiles) ? d.studentProfiles : state.studentProfiles,
+    trainerProfiles: Array.isArray(d.trainerProfiles) ? d.trainerProfiles : state.trainerProfiles,
+    complaints: normalizedComplaints,
+    feedbacks: Array.isArray(d.feedbacks) ? d.feedbacks : [],
+    notifications: Array.isArray(d.notifications) ? d.notifications : [],
+    auditLogs: Array.isArray(d.auditLogs) ? d.auditLogs : [],
+    passwordResetRequests: Array.isArray(d.passwordResetRequests)
+      ? d.passwordResetRequests.map((r) => ({ ...r, codeHash: undefined }))
+      : [],
+  };
+
+  await persistState();
+
+  return {
+    complaints: state.complaints.length,
+    users: state.users.length,
+    campuses: state.campuses.length,
+    departments: state.departments.length,
+  };
 }
